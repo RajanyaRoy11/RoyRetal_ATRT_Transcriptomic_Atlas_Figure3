@@ -1,0 +1,1301 @@
+---
+title: "ATRT Fig3 scripts"
+output: html_notebook
+---
+```{r}
+library(reshape2)
+library(NMF)
+library(ggplot2)
+library(ggpubr)
+library(scales)
+library(writexl)
+library(readxl)
+library(pals)
+library(RColorBrewer)
+library(viridis)
+library(Seurat)
+library(SeuratWrappers)
+library(tidyverse)
+library(pheatmap)
+library(dittoSeq)
+library(BiocManager)
+library(archive)
+library(readr)
+library(dplyr)
+library(tidyr)
+library(DESeq2)
+library(tibble)
+library(biomaRt)
+library(cowplot)
+library(sctransform)
+library(Hmisc)
+library(openxlsx)
+library(monocle3)
+library(htmltools)
+library(ggalluvial)
+library(circlize)
+library(ComplexHeatmap)
+library(org.Mm.eg.db)
+library(org.Hs.eg.db)
+library(clusterProfiler)
+library(DOSE)
+library(enrichplot)
+library(FNN)
+library(spdep)
+library(corrplot)
+```
+
+
+
+```{r}
+#Fig 3a c
+dir <- getwd()
+SHH <- readRDS(file.path(dir,"ATRTSHHall_FRP.rds")) #load integrated seurat object with only ATRT-SHH samples
+
+Idents(SHH) <- "Cluster_Anno"
+DimPlot(SHH,cols = c("Cl1"="darkorange","Cl2"="peachpuff","Cl3"="palevioletred",
+                     "Cl4"="indianred","Cl5"="plum","Cl6"="darkgreen", "Cl7"="darkblue",
+                     "Cl8"="rosybrown","Cl9"="darksalmon","TME"="lavender"))+
+  guides(fill = guide_legend(override.aes = list(shape = 21, size = 5)),color = guide_legend(ncol = 1,override.aes = list(size = 5))) +
+  theme(legend.text = element_blank(), 
+        legend.position = "NULL",
+        legend.title = element_blank()
+  )
+
+##########################################################################################
+DefaultAssay(SHH) <- "RNA"
+
+clusterList <- c("Cl1","Cl2","Cl3","Cl4","Cl5","Cl6","Cl7","Cl8","Cl9") # change clusters here
+Tum_subset = subset(SHH, subset = Cluster_Anno %in% clusterList)
+geneClusters <- read_xlsx(file.path(dir,"SHH metaprograms.xlsx"),sheet = 1, col_names = T)
+module_genes <- list(
+  "MP1" = geneClusters$MP_1, 
+  "MP2"= geneClusters$MP_2,
+  "MP3" = geneClusters$MP_3,
+  "MP4" = geneClusters$MP_4,
+  "MP5" = geneClusters$MP_5,
+  "MP6" = geneClusters$MP_6,
+  "MP7" = geneClusters$MP_7,
+  "MP8" = geneClusters$MP_8
+)
+Tum_subset <- AddModuleScore(Tum_subset, features = module_genes, name = c("MP"))
+
+Idents(Tum_subset) <- "Cluster_Anno"
+DotPlot(Tum_subset, features = list("Malignant Cellstates"=c("MP4","MP6","AQP4","HOPX","POSTN","PTN","CLU","F3", "MP5","FOXJ1","PIFO","ZMYND10","HYDIN", "MP7","MP8","ANGPTL4","HILPDA","SLC2A1","VEGFA","MP3", "JUN","FOS","EGR1","ATF3", "MP1","MP2")),col.min = 0, 
+        dot.min = 0, dot.scale = 6, idents = NULL, group.by = NULL,
+        split.by = NULL, cluster.idents = FALSE, scale = TRUE, scale.by = "radius",
+        scale.min = NA, scale.max = NA)+RotatedAxis() +theme(plot.title = element_blank(),axis.title.x = element_blank())+
+  scale_colour_viridis_c(option = "magma",direction = -1)
+```
+
+
+```{r}
+
+clusterList <- c("Type-1A","Type-1B") # change clusters here
+Tum_subset_1 = subset(Tum_subset, subset = subtype %in% clusterList)
+Idents(Tum_subset_1) <- "Cluster_Anno"
+a <- subset(x = Tum_subset_1, idents = c("Cl1","Cl2","Cl3","Cl4", "Cl5","Cl6"), invert = F)
+unique(a$seurat_clusters)
+DimPlot(a, label = T, group.by = "Cluster_Anno")
+a
+
+gene_annotation <- as.data.frame(rownames(a@assays$RNA), row.names = rownames(a@assays$RNA))
+colnames(gene_annotation) <- "gene_short_name" # part two, cell information:
+cell_metadata <- as.data.frame(a@assays[["RNA"]]@counts@Dimnames[[2]], row.names = a@assays[["RNA"]]@ counts@Dimnames[[2]])
+colnames(cell_metadata) <- "barcode" # part three, counts sparse matrix
+New_matrix <- a@assays$RNA@counts
+New_matrix <- New_matrix[rownames(a@assays$RNA), ]
+expression_matrix <- New_matrix
+dim(expression_matrix)
+cds_from_edt3=c() ### Construct the basic cds object:
+metaTable <- a@meta.data
+
+
+cds_from_edt3 <- new_cell_data_set(expression_matrix,cell_metadata = metaTable,gene_metadata = gene_annotation) # Co
+colData(cds_from_edt3)
+fData(cds_from_edt3)
+counts(cds_from_edt3)
+
+cds <- preprocess_cds(cds_from_edt3, num_dim = 30)
+
+
+colnames(colData(cds)) 
+
+cds <- reduce_dimension(cds, reduction_method = "UMAP",preprocess_method = "PCA")
+# then produce a plot to check for batch effects
+plot_cells(cds, color_cells_by="batch", label_cell_groups=FALSE)
+
+# perform batch correction
+cds_batch <- align_cds(cds, preprocess_method = "PCA", alignment_group = "batch")
+
+# dimensionality reduction after alignment
+cds_red_dim <- reduce_dimension(cds_batch, preprocess_method = "Aligned", reduction_method = "UMAP")  
+
+# see the batch correction effect on a plot
+plot_cells(cds_red_dim, color_cells_by="batch", label_cell_groups=FALSE)		
+
+# clustering
+cds_auto_cluster <- cluster_cells(cds_red_dim, reduction_method = "UMAP")
+
+
+# see the clusters
+plot_cells(cds_auto_cluster, reduction_method = "UMAP", color_cells_by = 'cluster', group_label_size = 5)     
+
+# clustering with changed resolution value (Type1AB)
+cds_clustered <- cluster_cells(cds_red_dim, reduction_method = "UMAP", resolution=0.0004)
+
+
+# see the new clusters
+plot_cells(cds_clustered, reduction_method = "UMAP", color_cells_by = 'cluster', group_label_size = 5) +
+  plot_cells(cds_clustered, reduction_method = "UMAP", color_cells_by = 'Cluster_Anno', label_cell_groups=FALSE)
+
+# see the partitions
+plot_cells(cds_clustered, reduction_method = "UMAP", color_cells_by = 'partition', label_cell_groups=FALSE)
+
+# see the partitions
+plot_cells(cds_clustered, reduction_method = "UMAP", color_cells_by = 'Cluster_Anno', label_cell_groups=FALSE)
+plot_cells(cds_clustered, reduction_method = "UMAP", color_cells_by = 'subtype', label_cell_groups=FALSE)
+
+
+# see the partitions with the changed q-value
+plot_cells(cds_clustered, reduction_method = "UMAP", color_cells_by = 'Cluster_Anno', label_cell_groups=FALSE)
+plot_cells(cds_clustered, reduction_method = "UMAP", color_cells_by = 'cluster', label_cell_groups=T,group_label_size = 5)
+table(clusters(cds_clustered))
+
+#type1AB
+subset_cds <- cds_clustered[, clusters(cds_clustered) %in% c("4", "10","9","8", "19","5","7","6",
+                                                             "23","21","16","14","24","20","18","15")]
+plot_cells(subset_cds, color_cells_by = "cluster")
+
+plot_cells(subset_cds, reduction_method = "UMAP", color_cells_by = 'subtype', label_cell_groups=FALSE)
+cds_clustered <- cluster_cells(subset_cds, reduction_method = "UMAP", resolution=0.0004,partition_qval = 1)
+
+# learn trajectory graph
+cds_trajectory <- learn_graph(cds_clustered, use_partition=TRUE)
+
+cds_trajectory <- order_cells(cds_trajectory)#Cl1 as root cells
+##Fig S7 b
+cds_trajectory$monocle3_pseudotime <- pseudotime(cds_trajectory)
+
+cds_cl12356 <- cds_trajectory[, colData(cds_trajectory)$Cluster_Anno %in% c("Cl1", "Cl2", "Cl3","Cl5","Cl6")]
+data.pseudo <- as.data.frame(colData(cds_cl12356))
+plot2 <- ggplot(data.pseudo, aes(monocle3_pseudotime, reorder(Cluster_Anno, monocle3_pseudotime), fill = Cluster_Anno)) + geom_boxplot()
+plot2 + scale_fill_manual(values=c("Cl1"="darkorange","Cl2"="peachpuff","Cl3"="palevioletred",
+                                   "Cl5"="plum","Cl6"="darkgreen")) +
+  labs(title = "Malignant Clusters Across Pseudotime", x = "pseudotime", y = "Clusters")+
+  theme_classic() +
+  theme(legend.position = "bottom",plot.title = element_text(size = 18, face = "bold"),  # Increase title size
+        legend.box = "horizontal",
+        legend.title = element_blank(),
+        legend.text = element_text(size = 12),
+        axis.title.x = element_text(size = 16, face = "bold"),  # Increase x-axis title size
+        axis.text.x = element_text(size = 14),
+        axis.title.y = element_text(size = 16, face = "bold"),  # Increase x-axis title size
+        axis.text.y = element_text(size = 14) )
+
+de_results <- graph_test(cds_cl12356, neighbor_graph="principal_graph", cores=4)
+
+deg_pseudotime <- de_results %>%
+  arrange(desc(morans_I))
+
+summary(deg_pseudotime$morans_I)
+
+sum(deg_pseudotime$q_value < 1e-2, na.rm = TRUE)
+
+sum(deg_pseudotime$morans_I > 0.08, na.rm = TRUE)
+
+pr_deg_ids <- deg_pseudotime %>%
+  filter(
+    q_value < 1e-2,
+    morans_I > 0.05
+  ) %>%
+  rownames()
+gene_module_df <- find_gene_modules(cds_cl12356[pr_deg_ids,], resolution=0.0001, random_seed=123)
+
+cell_group_df <- tibble::tibble(cell=row.names(colData(cds_cl12356)), 
+                                cell_group=colData(cds_cl12356)$Cluster_Anno)
+agg_mat <- aggregate_gene_expression(cds_cl12356, 
+                                     gene_module_df
+                                     , cell_group_df)
+##Fig S7 c
+row.names(agg_mat) <- stringr::str_c("Module ", row.names(agg_mat))
+agg_mat <- t(agg_mat)
+mat_ordered <- agg_mat[c("Cl1", "Cl2", "Cl3","Cl5","Cl6"),]
+mat_ordered <- agg_mat[,c("Module 1", "Module 3", "Module 5","Module 4","Module 2")]
+pheatmap::pheatmap(mat_ordered,cluster_cols = F,cluster_rows = F,
+                   scale="column", clustering_method="ward.D2",
+                   color=colorRampPalette(c("khaki", "white", "darkmagenta"))(50),)
+
+##clusterprofiler
+geneClusters = read.csv(file.path(dir,"Traj_Module_Clustprof.csv"), header = TRUE, sep=";")
+
+ck <- compareCluster(geneClusters, fun = "enrichGO", keyType = "SYMBOL", ont = "BP", readable = FALSE, OrgDb = org.Hs.eg.db)
+
+selected_categories <- ck@compareClusterResult$Description[c(52,68,81,484,695,1104,1242,1496,1521,1543,1605,1610,1941,2153,2247,2265,2920)]
+
+# Create the dotplot, ensuring the arguments are passed correctly
+options(enrichplot.colours = c("darkmagenta", "lightyellow"))
+plot <- dotplot(ck, 
+                font.size = 12, 
+                showCategory = selected_categories)
+
+# Customize the color scale using 'ggplot2'
+plot
+
+##Fig 3d
+clusterList <- c("Type-1A","Type-1B") # change clusters here
+Tum_subset_1 = subset(Tum_subset, subset = subtype %in% clusterList)
+Idents(Tum_subset_1) <- "Cluster_Anno"
+a <- subset(x = Tum_subset_1, idents = c("Cl1","Cl2","Cl3","Cl4", "Cl5","Cl6"), invert = F)
+unique(a$seurat_clusters)
+DimPlot(a, label = T, group.by = "Cluster_Anno")
+Idents(a) <- "Cluster_Anno"
+a$pseudotime <- pseudotime(cds_trajectory)
+
+# Your curated gene list
+pseudo <- read_xlsx(file.path(dir,"Trajectory heatmap_1AB.xlsx"),sheet = 1, col_names = T)
+goi <- pseudo$Gene
+goi <- goi[goi %in% rownames(a)]
+ordered_cells <- names(sort(a$pseudotime, decreasing = F))
+# Sort cells by pseudotime
+ptime_sorted <- a$pseudotime[ordered_cells]
+# Use log-normalized expression data
+expr_mat <- GetAssayData(a, slot = "data")[goi, ordered_cells]
+
+# Apply LOESS smoothing per gene
+loess_smoothed <- t(apply(expr_mat, 1, function(expr_vals) {
+  fit <- loess(expr_vals ~ ptime_sorted, span = 0.3)
+  pred <- predict(fit)
+  if (any(is.na(pred))) return(expr_vals) else return(pred)
+}))
+
+scaled_expr <- t(scale(t(loess_smoothed)))
+
+colnames(scaled_expr) <- ordered_cells
+head(colnames(scaled_expr))
+
+ptime_vec <- a$pseudotime[colnames(scaled_expr)]
+subtype_vec <- a$subtype[colnames(scaled_expr)]
+cell_type_vec <- a$Cluster_Anno[colnames(scaled_expr)]
+
+# Convert to factors with fixed levels (optional but safer)
+subtype_vec <- factor(subtype_vec, levels = unique(subtype_vec))
+cell_type_vec <- factor(cell_type_vec, levels = unique(cell_type_vec))
+
+ptime_col_fun <- colorRamp2(
+  range(ptime_vec, na.rm = TRUE),
+  c("lightsalmon", "navy")
+)
+col_anno <- HeatmapAnnotation(
+  Subtype = subtype_vec,
+  Pseudotime = ptime_vec,
+  CellType = cell_type_vec,
+  col = list(
+    Subtype= c("Type-1A"="sienna","Type-1B"="khaki", "Type-2"="darkgreen"),
+    Pseudotime = ptime_col_fun,
+    CellType = c("Cl1"="darkorange","Cl2"="peachpuff","Cl3"="palevioletred",
+                 "Cl4"="indianred","Cl5"="plum","Cl6"="darkgreen")
+  ),
+  show_annotation_name = TRUE,
+  simple_anno_size_adjust = TRUE
+)
+
+
+
+pdf(paste0(file.path(dir,"Fig3d.pdf")), width = 6, height = 8)
+print(
+  Heatmap(scaled_expr,
+          name = "Smoothed Expr",
+          cluster_columns = FALSE,
+          cluster_rows = FALSE,  # You can set TRUE if you want to cluster genes
+          show_row_names = TRUE,
+          show_column_names = FALSE,
+          column_title = "",
+          top_annotation = col_anno,
+          row_names_gp = gpar(fontsize = 6),
+          row_names_side = "left",
+          use_raster = T,
+          raster_quality = 5,
+          col = colorRamp2(c(-2, 0, 2), c("khaki", "white", "darkmagenta")))
+)
+dev.off()
+```
+
+
+```{r}
+#Fig 3e
+
+geneClusters = read.csv(file.path(dir,"mATRT_Shh_Clustprof.csv"), header = TRUE, sep=";")
+
+ck <- compareCluster(geneClusters, fun = "enrichGO", keyType = "SYMBOL", ont = "all", readable = FALSE, OrgDb = org.Mm.eg.db)
+
+selected_categories <- ck@compareClusterResult$Description[c(1,2,62,75,444,446,460,474,554,713,739,880,920,1068)]
+
+# Create the dotplot, ensuring the arguments are passed correctly
+options(enrichplot.colours = c("darkmagenta", "lightyellow"))
+plot <- dotplot(ck, 
+                font.size = 14, 
+                showCategory = selected_categories)
+plot
+```
+
+
+```{r}
+#Fig 3f
+sobj_SHH <- readRDS(file.path(dir,"sobj_allST_NMF.rds"))#load seurat objects containing all ATRT-SHH spatial samples
+
+toPlot <- read_xlsx(file.path(dir,"ATRT_SHH.ST.MP.xlsx"))
+sobj_SHH <- Seurat::AddModuleScore(sobj_SHH, list(toPlot$MP1),ctrl = 50, name = "NMF_DAM")
+sobj_SHH <- Seurat::AddModuleScore(sobj_SHH, list(toPlot$MP2),ctrl = 50, name = "NMF_Vasc")
+sobj_SHH <- Seurat::AddModuleScore(sobj_SHH, list(toPlot$MP3),ctrl = 50, name = "NMF_MesGlial")
+sobj_SHH <- Seurat::AddModuleScore(sobj_SHH, list(toPlot$MP4),ctrl = 50, name = "NMF_Cycling")
+sobj_SHH <- Seurat::AddModuleScore(sobj_SHH, list(toPlot$MP5),ctrl = 50, name = "NMF_Hyp")
+sobj_SHH <- Seurat::AddModuleScore(sobj_SHH, list(toPlot$MP7),ctrl = 50, name = "NMF_Astlike")
+sobj_SHH <- Seurat::AddModuleScore(sobj_SHH, list(toPlot$MP8),ctrl = 50, name = "NMF_NPClike")
+sobj_SHH <- Seurat::AddModuleScore(sobj_SHH, list(toPlot$MP9),ctrl = 50, name = "NMF_CAF")
+sobj_SHH <- Seurat::AddModuleScore(sobj_SHH, list(toPlot$MP10),ctrl = 50, name = "NMF_Stress")
+sobj_SHH <- Seurat::AddModuleScore(sobj_SHH, features = list(c("IL6","IL6R","IL6ST","JAK1","JAK2","STAT3","ELK1","CEBPB")), name = "IL6_Sig", ctrl = 50)
+
+IL6_program <- "IL6_Sig1"
+
+nmf_programs <- grep(
+  "^NMF_",
+  colnames(sobj_SHH@meta.data),
+  value = TRUE
+)
+
+nmf_programs <- setdiff(
+  nmf_programs,
+  c("NMF_predID")
+)
+
+k <- 6
+n_permutations <- 999
+image_names <- Images(sobj_SHH)
+
+
+get_xy_columns <- function(coords) {
+  
+  coordinate_options <- list(
+    c("imagecol", "imagerow"),
+    c("x", "y"),
+    c("x_centroid", "y_centroid"),
+    c("col", "row"),
+    c("pxl_col_in_fullres", "pxl_row_in_fullres")
+  )
+  
+  for (candidate in coordinate_options) {
+    if (all(candidate %in% colnames(coords))) {
+      return(candidate)
+    }
+  }
+  
+  stop(
+    "Coordinate columns not found. Available columns: ",
+    paste(colnames(coords), collapse = ", ")
+  )
+}
+
+knn_to_nb <- function(nn_index) {
+  
+  nb <- lapply(
+    seq_len(nrow(nn_index)),
+    function(i) as.integer(nn_index[i, ])
+  )
+  
+  class(nb) <- "nb"
+  attr(nb, "region.id") <- as.character(seq_len(nrow(nn_index)))
+  attr(nb, "call") <- match.call()
+  attr(nb, "type") <- "knn"
+  attr(nb, "sym") <- FALSE
+  
+  nb
+}
+
+set.seed(123)
+
+all_lee_results <- list()
+
+for (img in image_names) {
+  
+  message("Processing: ", img)
+  
+  spots <- Cells(sobj_SHH[[img]])
+  
+  coords <- GetTissueCoordinates(
+    sobj_SHH,
+    image = img
+  )
+  
+  if ("cell" %in% colnames(coords)) {
+    rownames(coords) <- coords$cell
+  }
+  
+  xy_columns <- get_xy_columns(coords)
+  
+  spots_use <- intersect(
+    spots,
+    intersect(
+      rownames(coords),
+      rownames(sobj_SHH@meta.data)
+    )
+  )
+  
+  if (length(spots_use) <= k + 1) {
+    message("Skipping ", img, ": too few spots")
+    next
+  }
+  
+  xy <- coords[
+    spots_use,
+    xy_columns,
+    drop = FALSE
+  ]
+  
+  meta_img <- sobj_SHH@meta.data[
+    spots_use,
+    ,
+    drop = FALSE
+  ]
+  
+  stopifnot(
+    identical(rownames(xy), rownames(meta_img))
+  )
+  
+  xy <- as.matrix(xy)
+  storage.mode(xy) <- "double"
+  
+  # Neighbor graph within this section only
+  nn <- FNN::get.knn(
+    data = xy,
+    k = k
+  )
+  
+  nb <- knn_to_nb(nn$nn.index)
+  
+  listw <- spdep::nb2listw(
+    nb,
+    style = "W",
+    zero.policy = TRUE
+  )
+  
+  IL6_score <- as.numeric(meta_img[[IL6_program]])
+  
+  image_results <- lapply(nmf_programs, function(program) {
+    
+    nmf_score <- as.numeric(meta_img[[program]])
+    
+    valid <- is.finite(IL6_score) & is.finite(nmf_score)
+    
+    if (!all(valid)) {
+      return(
+        data.frame(
+          Image = img,
+          Program = program,
+          Lee_L = NA_real_,
+          P_value = NA_real_,
+          N_spots = sum(valid)
+        )
+      )
+    }
+    
+    if (
+      length(unique(IL6_score)) < 2 ||
+      length(unique(nmf_score)) < 2
+    ) {
+      return(
+        data.frame(
+          Image = img,
+          Program = program,
+          Lee_L = NA_real_,
+          P_value = NA_real_,
+          N_spots = length(IL6_score)
+        )
+      )
+    }
+    
+    lee_result <- spdep::lee.mc(
+      x = IL6_score,
+      y = nmf_score,
+      listw = listw,
+      nsim = n_permutations,
+      alternative = "two.sided",
+      zero.policy = TRUE
+    )
+    
+    data.frame(
+      Image = img,
+      Program = program,
+      Lee_L = unname(lee_result$statistic),
+      P_value = lee_result$p.value,
+      N_spots = length(IL6_score)
+    )
+  })
+  
+  all_lee_results[[img]] <- bind_rows(image_results)
+}
+
+lee_results <- bind_rows(all_lee_results)
+
+lee_results$FDR <- p.adjust(
+  lee_results$P_value,
+  method = "BH"
+)
+
+lee_results
+
+
+lee_results$Significance <- case_when(
+  lee_results$FDR < 0.001 ~ "***",
+  lee_results$FDR < 0.01  ~ "**",
+  lee_results$FDR < 0.05  ~ "*",
+  TRUE                    ~ ""
+)
+lee_summary <- lee_results %>%
+  group_by(Program) %>%
+  summarise(
+    Median_Lee_L = median(Lee_L, na.rm = TRUE),
+    Mean_Lee_L = mean(Lee_L, na.rm = TRUE),
+    SD_Lee_L = sd(Lee_L, na.rm = TRUE),
+    Positive_sections = sum(Lee_L > 0, na.rm = TRUE),
+    Total_sections = sum(!is.na(Lee_L)),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(Median_Lee_L))
+
+lee_summary
+program_order <- c(
+  "NMF_DAM1",
+  "NMF_MesGlial1",
+  "NMF_CAF1",
+  "NMF_Stress1",
+  "NMF_Hyp1",
+  "NMF_Vasc1",
+  "NMF_Astlike1",
+  "NMF_NPClike1",
+  "NMF_Cycling1"
+)
+
+library(dplyr)
+library(ggplot2)
+
+# ------------------------------------------------------------
+# 1. Wilcoxon test across sections for each program
+#    H1: median Lee's L > 0
+# ------------------------------------------------------------
+
+lee_wilcox <- lee_results %>%
+  filter(!is.na(Lee_L)) %>%
+  group_by(Program) %>%
+  summarise(
+    P = wilcox.test(
+      Lee_L,
+      mu = 0,
+      alternative = "greater",
+      exact = TRUE
+    )$p.value,
+    .groups = "drop"
+  ) %>%
+  mutate(
+    FDR = p.adjust(P, method = "BH"),
+    Significance = case_when(
+      FDR < 0.001 ~ "***",
+      FDR < 0.01  ~ "**",
+      FDR < 0.05  ~ "*",
+      TRUE        ~ ""
+    )
+  )
+lee_wilcox
+# ------------------------------------------------------------
+# 2. Merge Wilcoxon and FDR results with Lee summary
+# ------------------------------------------------------------
+
+lee_summary_plot <- lee_summary %>%
+  left_join(
+    lee_wilcox,
+    by = "Program"
+  )
+# ------------------------------------------------------------
+# 3. Set requested program order
+# ------------------------------------------------------------
+
+lee_summary_plot$Program <- factor(
+  lee_summary_plot$Program,
+  levels = rev(program_order)
+)
+
+lee_results$Program <- factor(
+  lee_results$Program,
+  levels = rev(program_order)
+)
+# ------------------------------------------------------------
+# 4. Program colors
+# ------------------------------------------------------------
+program_colors <- c(
+  "NMF_MesGlial1" = "seagreen",
+  "NMF_DAM1" = "gold",
+  "NMF_CAF1" = "brown",
+  "NMF_Vasc1" = "grey80",
+  "NMF_Stress1" = "grey80",
+  "NMF_Hyp1" = "grey80",
+  "NMF_Astlike1" = "grey80",
+  "NMF_NPClike1" = "salmon",
+  "NMF_Cycling1" = "grey80"
+)
+
+# ------------------------------------------------------------
+# 5. Colored boxplot and individual sections
+# ------------------------------------------------------------
+
+ggplot(
+  lee_results,
+  aes(
+    x = Lee_L,
+    y = Program,
+    fill = Program
+  )
+) +
+  geom_boxplot(
+    width = 0.55,
+    outlier.shape = NA,
+    alpha = 0.65,
+    color = "black",
+    linewidth = 0.35
+  ) +
+  geom_jitter(
+    width = 0,
+    height = 0.10,
+    size = 2,
+    alpha = 0.9,
+    color = "black"
+  ) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    linewidth = 0.4
+  ) +
+  geom_text(
+    data = lee_summary_plot,
+    aes(
+      x = max(lee_results$Lee_L, na.rm = TRUE) + 0.04,
+      y = Program,
+      label = Significance
+    ),
+    inherit.aes = FALSE,
+    size = 4.5,
+    fontface = "bold"
+  ) +
+  scale_fill_manual(
+    values = program_colors,
+    drop = FALSE
+  ) +
+  scale_color_manual(
+    values = program_colors,
+    drop = FALSE
+  ) +
+  coord_cartesian(
+    clip = "off"
+  ) +
+  labs(
+    title = "IL6 signaling-spatial MP association for each section (N=14)",
+    subtitle = "Lee's L spatial assoiation",
+    x = "Lee's L",
+    y = NULL
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold"),
+    plot.margin = margin(5.5, 35, 5.5, 5.5)
+  )
+```
+
+
+```{r}
+#Fig 3g
+dataIntegrated <- readRDS(file.path(dir,"Organoid_Spheroid_SHH.rds"))#load integrated seurat object from in vitro models
+DefaultAssay(dataIntegrated) = "RNA"
+Idents(dataIntegrated) <- "orig.ident"
+dataIntegrated_1 <- RenameIdents(dataIntegrated, "ATRT_427"="ATRT-427","ATRT_429"="ATRT-429","KK24-H-1320"="KK24-H-1320","KK24-H-1321"="KK24-H-1321",
+                                 "INI_254"="INI-254","INI_255"="INI-255","INI_267"="INI-267","RTm4"="RTm4",
+                                 "KK23-H-568"="KK23-H-568","KK23-H-569"="KK23-H-569")
+
+dataIntegrated_1$orig.ident1 <- dataIntegrated_1@active.ident
+
+Idents(dataIntegrated_1) <- "orig.ident1"
+dataIntegrated_1 <- RenameIdents(dataIntegrated_1, "ATRT-427"="TumFBO","ATRT-429"="TumFBO","KK24-H-1320"="TumFBO","KK24-H-1321"="TumFBO",
+                                 "INI-254"="PrimaryTumor","INI-255"="PrimaryTumor","INI-267"="PrimaryTumor","RTm4"="PrimaryTumor",
+                                 "KK23-H-568"="CellLine","KK23-H-569"="CellLine")
+dataIntegrated_1$sample_type <- dataIntegrated_1@active.ident
+DimPlot(dataIntegrated_1, group.by = "sample_type")
+
+Idents(dataIntegrated_1) <- "sample_type"
+dataIntegrated_1 <- RenameIdents(dataIntegrated_1, "TumFBO"="model","CellLine"="model","PrimaryTumor"="Primary")
+dataIntegrated_1$exp_model <- dataIntegrated_1@active.ident
+DimPlot(dataIntegrated_1, group.by = "exp_model")
+
+SHH <- dataIntegrated_1
+#filter
+seu.filter <- subset(SHH, subset= nFeature_RNA > 200 & nCount_RNA> 500)
+SHH
+seu.filter
+#Seurat's standard workflow steps
+seu.filter <- NormalizeData(seu.filter)
+seu.filter <- FindVariableFeatures(seu.filter)
+seu.filter <- ScaleData(seu.filter)
+seu.filter <- RunPCA(seu.filter)
+ElbowPlot(seu.filter)
+seu.filter <-RunUMAP(seu.filter, dims = 1:30)
+#visualize
+sample_plot <- DimPlot(seu.filter, group.by="sample_type",reduction = "umap", raster = F, label = T)
+exp_plot <- DimPlot(seu.filter, group.by = "exp_model",reduction = "umap", raster = F)
+sample_plot|exp_plot
+
+seu.filter$CellID <- NULL
+seu.filter$CellID <- paste0(seu.filter$sample_type, seu.filter$orig.ident)
+
+
+cts <- AggregateExpression(seu.filter, group.by = c("exp_model", "CellID"),assays = "RNA", slot = "counts")
+cts <- cts$RNA
+#transpose
+cts.t <- t(cts)
+cts.t <- as.data.frame(cts.t)
+
+#get values where to split
+splitRows <- gsub('_.*','',rownames(cts.t))
+
+#split data.frame
+cts.split <- split.data.frame (cts.t, f=factor(splitRows))
+
+#fix columns and transpose
+cts.split.modified <- lapply(cts.split, function(x){
+  rownames(x) <- gsub('.*_(.*)', '\\1',rownames(x))
+  t(x)
+})
+cts.split.modified$model
+
+#DE analysis with Myeloid cells
+#1. Get count matrix
+counts_Undiff <- cts.split.modified$model
+
+#2.  generate sample level metadata
+colData <- data.frame(samples= colnames(counts_Undiff))
+colData <- colData %>% 
+  mutate(condition= ifelse(grepl('CellLine', samples),'CellLine','Organoid'))%>% column_to_rownames(var='samples')
+#create DEseq2 object
+dds <- DESeqDataSetFromMatrix(countData = counts_Undiff,
+                              colData=colData,
+                              design = ~ condition)
+
+#filter
+keep <- rowSums(counts(dds))>=10
+dds <- dds[keep,]
+#run DESeq2
+dds<- DESeq(dds)
+#Check coefficients for the comparison
+resultsNames(dds)
+#Generate results object
+res <- results(dds, name = "condition_Organoid_vs_CellLine")
+res <- data.frame(gene=rownames(res), res)
+
+
+library(EnhancedVolcano)
+res$organoid <- res$log2FoldChange >  1  & res$padj < 0.05
+res$CellLine   <- res$log2FoldChange < -1  & res$padj < 0.05
+res$threshold <- as.factor(abs(res$log2FoldChange) > 1 & res$padj < 0.05)
+
+genes_to_label <- c(
+  "CCL2", "SPARC", "SERPING1", "DCN","COL1A2","FMOD","S100B","PRELP","THBS2","APOE",
+  "CX3CL1", "C1S", "COL5A2", "CEMIP","RGS5", "HOPX","C1R", "TLR5", "VEGFA", "STAT6"
+)
+
+volcano_plot <- ggplot(data=res, aes(x=log2FoldChange, y=-log10(padj))) +
+  geom_point(data=res, size=1, colour="lightyellow") +
+  geom_point(data=res[res$organoid==TRUE, ], size=1, colour="mediumvioletred") +
+  geom_point(data=res[res$CellLine  ==TRUE, ], size=1, colour="#000099") +
+  geom_text_repel(
+    data=res[res$gene %in% genes_to_label, ],
+    aes(label=gene),
+    size=4,
+    max.overlaps=Inf,
+    box.padding=0.4,
+    point.padding=0.3
+  )+
+  xlab("log2 fold change") +
+  ylab("-log10 p-value adjusted") +
+  ggtitle("Organoid_vs_CellLine")+
+  scale_x_continuous() +
+  scale_y_continuous() +
+  theme_bw() +
+  theme(axis.title.y = element_text(face="bold", size=10),
+        axis.title.x = element_text(face="bold", size=10, colour="black"),
+        axis.text = element_text(size=10),
+        legend.title =element_blank() ,
+        legend.text = element_text(size = 10)) +
+  theme(plot.title = element_text(hjust = 0.5))
+volcano_plot
+```
+
+```{r}
+#Fig S6 c- NMF
+
+SHH <- readRDS(file.path(dir,"ATRTSHHall_FRP.rds")) #load integrated seurat object with only ATRT-SHH samples
+source(file.path(dir,"nmf_additional_functions.R"))
+source(file.path(dir,"r_utils.R"))
+samples = unique(SHH@meta.data$orig.ident)
+
+base_out_dir = file.path(dir,"analysis output")
+
+
+### ----------------------- part 2: Rank modules -------------------------------
+Genes_nmf_w_basis = list()
+for (s in samples) {
+  message("Ranking modules for sample ", s)
+  out_dir = paste0(file.path(dir,"NMFobjects",s))
+  
+  load(paste0(out_dir, "/raw_res-list_", s, ".RData")) # loads NMF res for all calculated ranks
+  load(paste0(out_dir, "/res_final-rank_", s, ".RData")) # loads the NMF res for the selected rank
+  rank = summary(res)["rank"]
+  res.list = res.list[1:(rank-1)] # subset the list on all res with for the "final" and lower
+  
+  # create dataframe with all nmf scores from all ranks and modules (one element of the final genes_nmf_w_basis list)
+  sample_allNMF = data.frame(matrix(nrow = 2000))
+  for(j in 1:length(res.list)) {
+    scores = basis(res.list[[j]]) # extract scores for each rank
+    cols_pre = ncol(sample_allNMF) # get number of columns of dataframe in order to later be able to change the correct column names
+    sample_allNMF = cbind(sample_allNMF, scores) # add scores to the score dataframe for the respective sample
+    cols = ncol(sample_allNMF)
+    nmodules = cols - cols_pre
+    colnames(sample_allNMF)[(cols_pre+1):cols] = paste0(s, "_rank2-", rank, "_run", j+1, ".", 1:nmodules)
+  }
+  sample_allNMF = sample_allNMF[,-1]
+  Genes_nmf_w_basis = c(Genes_nmf_w_basis, list(sample_allNMF))
+  names(Genes_nmf_w_basis)[length(Genes_nmf_w_basis)] = paste0(s, "_rank2-", rank, "_run")
+}
+message("Ranking done for in total ", sum(unlist(lapply(Genes_nmf_w_basis, length))), " programs of ", length(Genes_nmf_w_basis), " different samples")
+save(Genes_nmf_w_basis, file = paste0(file.path(base_out_dir, "02_genes_nmf_w_basis.RData")))
+
+
+
+### ------------------- part 3: Generate robust programs and metaprograms ----------------------------
+
+## --- key robust program parameters ---
+intra_min_parameter = 35 # minimal gene overlap between programs of the same sample necessary to call them 'robust programs'
+# -> filtert nach Programmen eines Samples, aber unterschiedlichen Ranks, die in mindestens X Genen übereinstimmen (1. Kriterium)
+
+intra_max_parameter = 10 # programs of the same sample with higher gene overlap are considered redundant (and therefore removed)
+# -> unter den nach Kriterium 1 ausgewählten Programmen werden all die entfernt, die in mehr als X Genen mit vorherigen ausgewählten Programmen überlappen
+
+inter_min_parameter = 8 # minimal gene overlap between programs of two different samples (lowered to 8 in Daniel's work)
+## -------------------------------------
+
+## --- key metaprogram parameters ---
+min_intersect = 8 # number of minimal genes intersecting between robust programs to be aggregated to metaprogram (?) ('default': 5)
+min_group =  4# minimal number of robust programs that a metaprogram must contain ('default': 2)
+## ----------------------------------
+
+custom_magma = c(colorRampPalette(c("white", rev(magma(323, begin = 0.15))[1]))(10), rev(magma(323, begin = 0.18)))
+out_dir = paste0(base_out_dir, "/MPs for params ", intra_min_parameter, ".", intra_max_parameter, ".", inter_min_parameter, ".", min_intersect, ".", min_group, "/")
+if (!dir.exists(out_dir)) dir.create(out_dir)
+
+# 1. --- Select robust NMF programs ---
+load(paste0(file.path(base_out_dir, "02_genes_nmf_w_basis.RData")))
+
+# get top 50 genes for each NMF program 
+nmf_programs = lapply(Genes_nmf_w_basis, function(x) apply(x, 2, function(y) names(sort(y, decreasing = T))[1:50]))
+# nmf_programs = lapply(nmf_programs,toupper) ## convert all genes to uppercase (should be the case already... try without next time as it makes ORFs to upper case too which needs to be changed later then)
+# for each sample, select robust NMF programs (i.e. observed using different ranks in the same sample), remove redundancy due to multiple ranks, and apply a filter based on the similarity to programs from other samples. 
+nmf_filter_ccle = robust_nmf_programs(nmf_programs, intra_min = intra_min_parameter, intra_max = intra_max_parameter, inter_filter = T, inter_min = inter_min_parameter)  
+nmf_programs = lapply(nmf_programs, function(x) x[, is.element(colnames(x), nmf_filter_ccle),drop=F])
+nmf_programs = do.call(cbind, nmf_programs)
+if (length(nmf_programs) == 0) stop("No robust NMF programs found for the selected filters")
+
+# calculate similarity between programs
+nmf_intersect = apply(nmf_programs , 2, function(x) apply(nmf_programs , 2, function(y) length(intersect(x,y)))) 
+# hierarchical clustering of the similarity matrix 
+nmf_intersect_hc = hclust(as.dist(50-nmf_intersect), method="average") 
+nmf_intersect_hc = reorder(as.dendrogram(nmf_intersect_hc), colMeans(nmf_intersect))
+nmf_intersect = nmf_intersect[order.dendrogram(nmf_intersect_hc), order.dendrogram(nmf_intersect_hc)]
+nmf_programs_original = nmf_programs
+message("Identified ", dim(nmf_programs)[2], " robust programs (of initially ", sum(unlist(lapply(Genes_nmf_w_basis, length))), " programs)")
+
+# 2. --- Cluster robust NMF programs to generate MPs ---
+### Parameters for clustering
+Min_intersect_initial = min_intersect    # the minimal intersection cutoff for defining the first NMF program in a cluster
+Min_intersect_cluster = min_intersect    # the minimal intersection cutoff for adding a new NMF to the forming cluster 
+Min_group_size        = min_group     # the minimal group size to consider for defining the first NMF program in a cluster 
+Sorted_intersection       = sort(apply(nmf_intersect , 2, function(x) (length(which(x>=Min_intersect_initial))-1)  ) , decreasing = TRUE)
+Cluster_list              = list()   ### Every entry contains the NMFs of a chosen cluster
+MP_list                   = list()
+k                         = 1
+Curr_cluster              = c()
+nmf_intersect_original    = nmf_intersect
+
+while (Sorted_intersection[1]>Min_group_size) {
+  Curr_cluster = c(Curr_cluster , names(Sorted_intersection[1]))
+  ### intersection between all remaining NMFs and Genes in MP 
+  Genes_MP                    = nmf_programs[,names(Sorted_intersection[1])] # Genes in the forming MP are first chosen to be those in the first NMF. Genes_MP always has only 50 genes and evolves during the formation of the cluster
+  nmf_programs                = nmf_programs[,-match(names(Sorted_intersection[1]) , colnames(nmf_programs))]  # remove selected NMF
+  Intersection_with_Genes_MP  = sort(apply(nmf_programs, 2, function(x) length(intersect(Genes_MP,x))) , decreasing = TRUE) # intersection between all other NMFs and Genes_MP  
+  NMF_history                 = Genes_MP  # has genes in all NMFs in the current cluster, for redefining Genes_MP after adding a new NMF 
+  ### Create gene list is composed of intersecting genes (in descending order by frequency). When the number of genes with a given frequency span bewond the 50th genes, they are sorted according to their NMF score.    
+  while ( Intersection_with_Genes_MP[1] >= Min_intersect_cluster) {  
+    Curr_cluster  = c(Curr_cluster , names(Intersection_with_Genes_MP)[1])
+    Genes_MP_temp   = sort(table(c(NMF_history , nmf_programs[,names(Intersection_with_Genes_MP)[1]])), decreasing = TRUE)   ## Genes_MP is newly defined each time according to all NMFs in the current cluster 
+    Genes_at_border = Genes_MP_temp[which(Genes_MP_temp == Genes_MP_temp[50])]   ### genes with overlap equal to the 50th gene
+    if (length(Genes_at_border)>1){
+      ### Sort last genes in Genes_at_border according to maximal NMF gene scores
+      ### Run across all NMF programs in Curr_cluster and extract NMF scores for each gene
+      Genes_curr_NMF_score = c()
+      for (i in Curr_cluster) {
+        curr_study           = paste0(sub("_run\\d+\\.\\d+$", "", i), '_run')
+        Q                    = Genes_nmf_w_basis[[curr_study]][ match(names(Genes_at_border),toupper(rownames(Genes_nmf_w_basis[[curr_study]])))[!is.na(match(names(Genes_at_border),toupper(rownames(Genes_nmf_w_basis[[curr_study]]))))]   ,i] 
+        names(Q)             = names(Genes_at_border[!is.na(match(names(Genes_at_border),toupper(rownames(Genes_nmf_w_basis[[curr_study]]))))])  ### sometimes when adding genes the names do not appear 
+        Genes_curr_NMF_score = c(Genes_curr_NMF_score,  Q )
+      }
+      Genes_curr_NMF_score_sort = sort(Genes_curr_NMF_score , decreasing = TRUE)
+      Genes_curr_NMF_score_sort = Genes_curr_NMF_score_sort[unique(names(Genes_curr_NMF_score_sort))]   
+      Genes_MP_temp             = c(names(Genes_MP_temp[which(Genes_MP_temp > Genes_MP_temp[50])]) , names(Genes_curr_NMF_score_sort))
+    } else {
+      Genes_MP_temp = names(Genes_MP_temp)[1:50] 
+    }
+    NMF_history     = c(NMF_history , nmf_programs[,names(Intersection_with_Genes_MP)[1]]) 
+    Genes_MP        = Genes_MP_temp[1:50]
+    nmf_programs    = nmf_programs[,-match(names(Intersection_with_Genes_MP)[1] , colnames(nmf_programs))]  # remove selected NMF
+    Intersection_with_Genes_MP = sort(apply(nmf_programs, 2, function(x) length(intersect(Genes_MP,x))) , decreasing = TRUE) # intersection between all other NMFs and Genes_MP  
+  }
+  Cluster_list[[paste0("Cluster_",k)]] = Curr_cluster
+  MP_list[[paste0("MP_",k)]]           = Genes_MP
+  k = k+1
+  nmf_intersect             = nmf_intersect[-match(Curr_cluster,rownames(nmf_intersect) ) , -match(Curr_cluster,colnames(nmf_intersect) ) ]  # Remove current chosen cluster
+  Sorted_intersection       = sort(apply(nmf_intersect , 2, function(x) (length(which(x>=Min_intersect_initial))-1)  ) , decreasing = TRUE)   # Sort intersection of remaining NMFs not included in any of the previous clusters
+  message("number of robust programs in final metaprogram: ", length(Curr_cluster))
+  Curr_cluster = c()
+}
+saveRDS(nmf_programs_original, file = paste0(file.path(out_dir, "03_NMF_programs_robust.RDS")))
+saveRDS(nmf_intersect_original, file = paste0(file.path(out_dir, "03_NMF_intersect.RDS")))
+saveRDS(MP_list, file = paste0(file.path(out_dir, "03_metaprograms_list.RDS")))
+saveRDS(Cluster_list, file = paste0(file.path(out_dir, "03_clusters_list.RDS")))
+
+# to load clustering results again needed for plotting load all of the above: 
+# nmf_programs_original = readRDS(paste0(out_dir, "03_NMF_programs_robust.RDS"))
+# nmf_intersect_original = readRDS(paste0(out_dir, "03_NMF_intersect.RDS"))
+# MP_list = readRDS(paste0(out_dir, "03_metaprograms_list.RDS"))
+# Cluster_list = readRDS(paste0(out_dir, "03_clusters_list.RDS"))
+
+nmf_programs_excel = as.data.frame(nmf_programs_original)
+nmf_intersect_excel = data.frame(nmf_programs = rownames(nmf_intersect_original), nmf_intersect_original)
+MP_excel = as.data.frame(MP_list)
+n.clus = sapply(Cluster_list, length)
+n.max = max(n.clus)
+clus_temp = Cluster_list
+for (i in 1:length(clus_temp)){
+  clus_temp[[i]] = c(clus_temp[[i]], rep(NA, (n.max-n.clus)[i]))
+}
+Cluster_excel = as.data.frame(clus_temp)
+remaining_NMF_excel = as.data.frame(nmf_programs)
+write_xlsx(list("Robust NMF Programs" = nmf_programs_excel, "NMF Intersects" = nmf_intersect_excel, "MP Genes" = MP_excel, "NMF Programs in MPs" = Cluster_excel, 
+                "Remaining Robust NMFs" = remaining_NMF_excel), path = paste0(out_dir, "03_NMF+MP_major.xlsx"))
+
+# 3. --- Sort Jaccard similarity plot according to new clusters ---
+inds_sorted = c()
+for (j in 1:length(Cluster_list)){
+  inds_sorted = c(inds_sorted , match(Cluster_list[[j]] , colnames(nmf_intersect_original)))
+}
+# heatmap with all NMF programs
+inds_new = c(inds_sorted   ,   which(is.na( match(1:dim(nmf_intersect_original)[2],inds_sorted)))) ### clustered NMFs will appear first, and the latter are the NMFs that were not clustered
+nmf_intersect_meltI_NEW = reshape2::melt(nmf_intersect_original[inds_new,inds_new]) 
+g1 = ggplot(data = nmf_intersect_meltI_NEW, aes(x=Var1, y=Var2, fill=100*value/(100-value), color=100*value/(100-value))) + 
+  geom_tile() + 
+  scale_color_gradient2(limits=c(2,25), low=custom_magma[1:111],  mid =custom_magma[112:222], high = custom_magma[223:333], midpoint = 13.5, oob=squish, name="Similarity\n(Jaccard index)") +                                
+  scale_fill_gradient2(limits=c(2,25), low=custom_magma[1:111],  mid =custom_magma[112:222], high = custom_magma[223:333], midpoint = 13.5, oob=squish, name="Similarity\n(Jaccard index)")  +
+  theme( axis.ticks = element_blank(), panel.border = element_rect(fill=F), panel.background = element_blank(),  axis.line = element_blank(), axis.text = element_text(size = 11), axis.title = element_text(size = 12), legend.title = element_text(size=11), legend.text = element_text(size = 10), legend.text.align = 0.5, legend.justification = "bottom") + 
+  theme(axis.title.x=element_blank(), axis.text.x=element_blank(), axis.ticks.x=element_blank()) + 
+  theme(axis.title.y=element_blank(), axis.text.y=element_blank(), axis.ticks.y=element_blank()) + 
+  guides(fill = guide_colourbar(barheight = 4, barwidth = 1))
+print(g1)
+tiff(paste0(out_dir, "03_heatmap_MPs+unselected-MPs.tiff"), width=900, height=800)
+print(g1)
+dev.off()
+
+# heatmap only with NMF programs that are part of the MPs original
+nmf_intersect_meltI = reshape2::melt(nmf_intersect_original[inds_sorted,inds_sorted]) 
+g2 = ggplot(data = nmf_intersect_meltI, aes(x=Var1, y=Var2, fill=100*value/(100-value), color=100*value/(100-value))) + 
+  geom_tile() + 
+  scale_color_gradient2(limits=c(2,25), low=custom_magma[1:111],  mid =custom_magma[112:222], high = custom_magma[223:333], midpoint = 13.5, oob=squish, name="Similarity\n(Jaccard index)") +                                
+  scale_fill_gradient2(limits=c(2,25), low=custom_magma[1:111],  mid =custom_magma[112:222], high = custom_magma[223:333], midpoint = 13.5, oob=squish, name="Similarity\n(Jaccard index)")  +
+  theme( axis.ticks = element_blank(), panel.border = element_rect(fill=F), panel.background = element_blank(),  axis.line = element_blank(), axis.text = element_text(size = 11), axis.title = element_text(size = 12), legend.title = element_text(size=11), legend.text = element_text(size = 10), legend.text.align = 0.5, legend.justification = "bottom") + 
+  theme(axis.title.x=element_blank(), axis.text.x=element_blank(), axis.ticks.x=element_blank()) + 
+  theme(axis.title.y=element_blank(), axis.text.y=element_blank(), axis.ticks.y=element_blank()) + 
+  guides(fill = guide_colourbar(barheight = 4, barwidth = 1))
+print(g2)
+tiff(paste0(out_dir, "03_heatmap_MPs_original.tiff"), width=900, height=800)
+print(g2)
+dev.off()
+
+# heatmap only with NMF programs that are part of the MPs arranged
+inds_sorted = c()
+inds_sorted = c(inds_sorted , match(c(Cluster_list[[1]],Cluster_list[[7]],Cluster_list[[4]],Cluster_list[[2]],Cluster_list[[6]],Cluster_list[[8]],Cluster_list[[3]],Cluster_list[[5]]) , colnames(nmf_intersect_original)))
+nmf_intersect_meltI = reshape2::melt(nmf_intersect_original[inds_sorted,inds_sorted]) 
+g2 = ggplot(data = nmf_intersect_meltI, aes(x=Var1, y=Var2, fill=100*value/(100-value), color=100*value/(100-value))) + 
+  geom_tile() + 
+  scale_color_gradient2(limits=c(2,25), low=custom_magma[1:111],  mid =custom_magma[112:222], high = custom_magma[223:333], midpoint = 13.5, oob=squish, name="Similarity\n(Jaccard index)") +                                
+  scale_fill_gradient2(limits=c(2,25), low=custom_magma[1:111],  mid =custom_magma[112:222], high = custom_magma[223:333], midpoint = 13.5, oob=squish, name="Similarity\n(Jaccard index)")  +
+  theme( axis.ticks = element_blank(), panel.border = element_rect(fill=F), panel.background = element_blank(),  axis.line = element_blank(), axis.text = element_text(size = 11), axis.title = element_text(size = 12), legend.title = element_text(size=11), legend.text = element_text(size = 10), legend.text.align = 0.5, legend.justification = "bottom") + 
+  theme(axis.title.x=element_blank(), axis.text.x=element_blank(), axis.ticks.x=element_blank()) + 
+  theme(axis.title.y=element_blank(), axis.text.y=element_blank(), axis.ticks.y=element_blank()) + 
+  guides(fill = guide_colourbar(barheight = 4, barwidth = 1))
+print(g2)
+tiff(paste0(out_dir, "03_heatmap_MPs_arranged.tiff"), width=900, height=800)
+print(g2)
+dev.off()
+```
+
+```{r}
+#Fig S6 d
+geneClusters = read.csv(file.path(dir,"FRP_NMF.csv"), header = TRUE, sep=";")
+ck <- clusterProfiler::compareCluster(geneClusters, fun = "enrichGO", keyType = "SYMBOL", ont = "BP", readable = FALSE, OrgDb = org.Hs.eg.db)
+selected_categories <- ck@compareClusterResult$Description[c(1,4,7,11,15,195,202,203,311,
+                                                             325,326,330,332,366,576,577,
+                                                             584,684,686,696,731,747,754,
+                                                             770,784,785,791,797,807,815,
+                                                             901,1166,1165,1200,1293)]
+
+
+# Create the dotplot, ensuring the arguments are passed correctly
+options(enrichplot.colours = c("darkmagenta","lightyellow"))
+plot <- clusterProfiler::dotplot(ck, 
+                font.size = 12, 
+                showCategory = selected_categories)
+plot <- plot+
+  theme(
+    axis.text.x = element_text(size = 16, angle = 0, hjust = 1),
+    legend.text = element_text(size = 14),
+    legend.title = element_text(size = 14)
+  )
+plot
+```
+
+```{r}
+#Fig S6e
+DefaultAssay(SHH) <- "RNA"
+
+clusterList <- c("M1","M2","M3","M4","M5","M6","M7","M8","M9",
+                 "M10","M11","M12","M13","M14","M15","M16","M17","M18") # change clusters here
+Tum_subset = subset(SHH, subset = colorID %in% clusterList)
+DimPlot(Tum_subset,raster = F,label = T)
+
+
+geneClusters <- read_xlsx(file.path(dir,"Tirosh and SHH metaprograms.xlsx"),sheet = 1, col_names = T)
+module_genes <- list(
+  "MP1" = geneClusters$MP_1, 
+  "MP2"= geneClusters$MP_2,
+  "MP3" = geneClusters$MP_3,
+  "MP4" = geneClusters$MP_4,
+  "MP5" = geneClusters$MP_5,
+  "MP6" = geneClusters$MP_6,
+  "MP7" = geneClusters$MP_7,
+  "MP8" = geneClusters$MP_8
+)
+Tum_subset <- Seurat::AddModuleScore(Tum_subset, features = module_genes, name = c("MP"))
+head(Tum_subset@meta.data)
+module_genes <- list(
+  "MPT1" = geneClusters$MPT_1, 
+  "MPT2"= geneClusters$MPT_2,
+  "MPT3" = geneClusters$MPT_3,
+  "MPT4" = geneClusters$MPT_4,
+  "MPT5" = geneClusters$MPT_5,
+  "MPT6" = geneClusters$MPT_6,
+  "MPT7" = geneClusters$MPT_7,
+  "MPT8" = geneClusters$MPT_8,
+  "MPT9" = geneClusters$MPT_9,
+  "MPT10" = geneClusters$MPT_10,
+  "MPT11" = geneClusters$MPT_11,
+  "MPT12" = geneClusters$MPT_12, 
+  "MPT13" = geneClusters$MPT_13,
+  "MPT14" = geneClusters$MPT_14,
+  "MPT15" = geneClusters$MPT_15,
+  "MPT16" = geneClusters$MPT_16,
+  "MPT17" = geneClusters$MPT_17,
+  "MPT18" = geneClusters$MPT_18,
+  "MPT19" = geneClusters$MPT_19,
+  "MPT20" = geneClusters$MPT_20,
+  "MPT21" = geneClusters$MPT_21,
+  "MPT22" = geneClusters$MPT_22, 
+  "MPT23" = geneClusters$MPT_23,
+  "MPT24" = geneClusters$MPT_24,
+  "MPT25" = geneClusters$MPT_25,
+  "MPT26" = geneClusters$MPT_26,
+  "MPT27" = geneClusters$MPT_27,
+  "MPT28" = geneClusters$MPT_28,
+  "MPT29" = geneClusters$MPT_29,
+  "MPT30" = geneClusters$MPT_30,
+  "MPT31" = geneClusters$MPT_31,
+  "MPT32" = geneClusters$MPT_32, 
+  "MPT33" = geneClusters$MPT_33,
+  "MPT34" = geneClusters$MPT_34,
+  "MPT35" = geneClusters$MPT_35,
+  "MPT36" = geneClusters$MPT_36,
+  "MPT37" = geneClusters$MPT_37,
+  "MPT38" = geneClusters$MPT_38,
+  "MPT39" = geneClusters$MPT_39,
+  "MPT40" = geneClusters$MPT_40
+  
+)
+Tum_subset <- Seurat::AddModuleScore(Tum_subset, features = module_genes, name = c("MPT"))
+head(Tum_subset@meta.data)
+Tumcor <- NULL
+Tumcor$MP1 <- Tum_subset$MP1
+Tumcor$MP2 <- Tum_subset$MP2
+Tumcor$MP3 <- Tum_subset$MP3
+Tumcor$MP4 <- Tum_subset$MP4
+Tumcor$MP5 <- Tum_subset$MP5
+Tumcor$MP6 <- Tum_subset$MP6
+Tumcor$MP7 <- Tum_subset$MP7
+Tumcor$MP8 <- Tum_subset$MP8
+Tumcor$MPT1 <- Tum_subset$MPT1
+Tumcor$MPT2 <- Tum_subset$MPT2
+Tumcor$MPT3 <- Tum_subset$MPT3
+Tumcor$MPT4 <- Tum_subset$MPT4
+Tumcor$MPT5 <- Tum_subset$MPT5
+Tumcor$MPT6 <- Tum_subset$MPT6
+Tumcor$MPT7 <- Tum_subset$MPT7
+Tumcor$MPT8 <- Tum_subset$MPT8
+Tumcor$MPT9 <- Tum_subset$MPT9
+Tumcor$MPT10 <- Tum_subset$MPT10
+Tumcor$MPT11 <- Tum_subset$MPT11
+Tumcor$MPT12 <- Tum_subset$MPT12
+Tumcor$MPT13 <- Tum_subset$MPT13
+Tumcor$MPT14 <- Tum_subset$MPT14
+Tumcor$MPT15 <- Tum_subset$MPT15
+Tumcor$MPT16 <- Tum_subset$MPT16
+Tumcor$MPT17 <- Tum_subset$MPT17
+Tumcor$MPT18 <- Tum_subset$MPT18
+Tumcor$MPT19 <- Tum_subset$MPT19
+Tumcor$MPT20 <- Tum_subset$MPT20
+Tumcor$MPT21 <- Tum_subset$MPT21
+Tumcor$MPT22 <- Tum_subset$MPT22
+Tumcor$MPT23 <- Tum_subset$MPT23
+Tumcor$MPT24 <- Tum_subset$MPT24
+Tumcor$MPT25 <- Tum_subset$MPT25
+Tumcor$MPT26 <- Tum_subset$MPT26
+Tumcor$MPT27 <- Tum_subset$MPT27
+Tumcor$MPT28 <- Tum_subset$MPT28
+Tumcor$MPT29 <- Tum_subset$MPT29
+Tumcor$MPT30 <- Tum_subset$MPT30
+Tumcor$MPT31 <- Tum_subset$MPT31
+Tumcor$MPT32 <- Tum_subset$MPT32
+Tumcor$MPT33 <- Tum_subset$MPT33
+Tumcor$MPT34 <- Tum_subset$MPT34
+Tumcor$MPT35 <- Tum_subset$MPT35
+Tumcor$MPT36 <- Tum_subset$MPT36
+Tumcor$MPT37 <- Tum_subset$MPT37
+Tumcor$MPT38 <- Tum_subset$MPT38
+Tumcor$MPT39 <- Tum_subset$MPT39
+Tumcor$MPT40 <- Tum_subset$MPT40
+
+Tumcor1 <- as.data.frame(Tumcor)
+
+cor(Tumcor1)
+cor= round(cor(Tumcor1), 1) # rounding off to 3 decimal figure
+cor1 <- as.data.frame(cor)
+
+corrplot(cor)
+
+cor_plot <- cor1[c(9,10,13,34,33,24,26,20,21),c(1:8)]
+
+pheatmap(cor_plot, scale = "none", cluster_rows = F, cluster_cols = F ,
+         fontsize_col = 12,fontsize_row = 12,
+         color=colorRampPalette(c("khaki", "white", "darkmagenta"))(30), width = , height = 12)
+```
+
+```{r}
+#Fig S7d
+expression_file <-file.path(dir,"data_rna_seq_v2_mrna.txt")
+clinical_file <- file.path(dir,"check.txt")
+
+
+expr_data <- read.delim(expression_file, header = T,row.names = 1)
+clinical_data <- read.delim(clinical_file, header = T)
+
+#check data
+head(expr_data)
+head(clinical_data)
+
+clinical_data2<-clinical_data[5:length(clinical_data[,1]),]
+colnames(clinical_data2)<-clinical_data[4,]
+
+#restructure data
+  expr_data2<-expr_data
+  colN<- colnames(expr_data2)
+  for (i in 1:length(colN)) {
+    
+    if(startsWith(colN[i], "X")){
+      colN[i] <-substring(colN[i],2)} else {
+        colN[i]<- colN[i]
+      }
+    
+    colN[i]<-gsub("\\.","-",colN[i])
+  } 
+  colnames(expr_data2)<-colN
+  
+  
+ #check which different categories of informations are available 
+  unique(colnames(clinical_data2))
+  head(clinical_data2)
+  
+  
+  unique(clinical_data2$MOLECULAR_SUBTYPE) 
+  Toinclude<-c("ATRT, SHH")
+  
+  #fetch the data
+  clinical_d_filtered<- clinical_data2[clinical_data2$MOLECULAR_SUBTYPE %in% Toinclude,]
+
+  
+
+  #now we want to only have the expression data of samples we just chose in the clinical data 
+  metadata_sample_ids <- clinical_d_filtered$SAMPLE_ID
+  filtered_expr_data2 <- expr_data2[,colnames(expr_data2) %in% metadata_sample_ids]
+  
+  #filter clinical data a second time for maximal overlap
+  Toinclude2 <- colnames(filtered_expr_data2)
+  clinical_d_filtered2<-  clinical_d_filtered[ clinical_d_filtered$SAMPLE_ID %in% Toinclude2,]
+  
+  #since some Sample Ids are duplicated, only keep representative entrys
+  clinical_d_filtered3 <- clinical_d_filtered2 %>%
+    distinct(SAMPLE_ID, .keep_all =TRUE)
+
+  ###ANALYSE!####
+  
+  counts <- filtered_expr_data2
+  
+  counts_log<- log2(counts + 1)
+  
+  name1 <- "IL6_sig"
+  signature1 <- c("IL6","IL6R","IL6ST","JAK1","JAK2","STAT3","ELK1","CEBPB")
+  signature_expression1 <- colMeans(counts_log[signature1,])
+  
+  name2 <- "Mesenchymal"
+  signature2 <- c("PTN","POSTN","GFAP","S100B","APOE","COL1A1","TPM2","PRRX2","CD82")
+  signature_expression2 <- colMeans(counts_log[signature2,])
+  
+  data<- data.frame(Signature1 = signature_expression1 , Signature2 = signature_expression2 )
+  #PLOT! 
+  
+  ggplot(data = data, aes(x = Signature1, y = Signature2))+
+    geom_point()+
+    geom_smooth(method = "lm", color = "mediumvioletred") +
+    theme_classic()+
+    labs(title= "", x = paste0(name1," Expression"), y = paste0(name2," Expression")) +
+    theme(axis.text.x = element_text(size = 14, face= "bold")) +
+    theme(axis.text.y = element_text(size = 14, face= "bold")) +
+    theme(title = element_text(size = 14, face= "bold"))
+  
+  #STATISTICS!
+  #print statistics to that plot and check wether results are significant
+  model<- lm(formula = Signature1 ~ Signature2, data = data)
+  summary(model)
+  cor(data$Signature1,data$Signature2,method = "pearson")
+  
+```
+
